@@ -154,6 +154,64 @@ context_compact({ action: "read", id: "<block-id-returned-by-compact-or-list>" }
 - Replacing an earlier prefix can invalidate later prompt-cache reuse. Prefer occasional meaningful reductions over constant tiny cleanups.
 - Requires Pi's native session projection and `turn_end` context-edit boundary APIs. It is **off by default** like the other opt-in feature: enable with `/mykyagent on context_compact` (or `tool:context_compact` to flip the tool of the current mode explicitly). Disabling the tool does not undo edits already recorded.
 
+### Self-Calibrating Context Budget (`ctxbudget`)
+
+No per-server tuning. Before the first turn of a session, mykyagent asks a local endpoint how big its context really is and derives the budget from that answer.
+
+- **Probe:** `GET /props` → `default_generation_settings.n_ctx` (llama.cpp), else `GET /v1/models` → `meta.n_ctx` / `max_model_len`. One call, 1.2 s timeout, only for loopback / RFC1918 / `.local` endpoints — a cloud provider is never probed and never delayed.
+- **Derived numbers** (these are what make the difference):
+
+  ```
+  reserve    = clamp(0.25 * window, 4096, 16384), capped at window/2
+  trigger    = window - reserve
+  keepRecent = min(clamp(0.25 * window, 2048, 20000), 0.6 * trigger)
+  ```
+
+  | window | reserve | compacts at | keeps verbatim |
+  |---|---|---|---|
+  | 8K | 4K | 4K | 2K |
+  | 32K (your llama-server) | 8K | 24K | 8K |
+  | 128K | 16K | 111.6K | 20K |
+  | 1M | 16K | 983.6K | 20K |
+
+  The `keepRecent < trigger` invariant is the point: with Pi's defaults (`reserveTokens 16384`, `keepRecentTokens 20000`) a 32K window compacts at 15.6K while trying to keep 20K, so the cut summarizes nothing, frees nothing and re-fires every turn.
+- **Compaction cut override:** `session_before_compact` receives the live `preparation` object and Pi reads it after the hook, so mykyagent rewrites `firstKeptEntryId`, `messagesToSummarize` and `turnPrefixMessages` from the derived `keepRecent`, and Pi still writes the summary. It never cancels, and it never summarizes less than Pi had prepared — a wrong cut is better than no compaction at all.
+- **Declaration sync:** when the server's window disagrees with `models.json`, that model's `contextWindow` is rewritten (one entry, `models.json.bak` written once, idempotent, skipped for implausible values) so the *next* launch gets Pi's own thresholds right. The running session does not wait for it.
+- **Adopted for the running session too:** when the probe disagrees with the declaration, `ctx.setModel({ ...model, contextWindow: probed })` swaps the window for this session (best effort), so Pi's own threshold fires against the real size instead of the stale one. If the runtime refuses the swap, the cut override and the eviction budget still use the probed value.
+- **When Pi fires while the branch is still small** (server grew since the last launch, so the derived `keepRecent` is bigger than everything in context), the cut is retried at half the current context — a smaller cut beats the no-op that re-fires every turn.
+- **Eviction follows the same truth:** the probe result overrides the declared window for the eviction budget, so a `models.json` claiming 128K on a 32K server cannot starve it.
+- One number is still Pi's: `reserveTokens` has no setter, so the threshold is `window - 16384` (≈49% of a 32K window). With eviction on, the 40% target sits below that, so compaction stays a rare prose-floor fallback; with eviction off on a small window, expect one summary around half full.
+- A parse-free equivalent for tests: `budgetFor(w)`, `probeContextWindow(url, fetchImpl)`, `syncModelsFile(file, provider, modelId, window)`, `recutPreparation(preparation, branch, budget)` — all pure or injectable.
+
+### Context Eviction (`context_evict`)
+
+Deterministic paging of old tool output. **No model call, no summary, no wording of any kind** — a large tool result leaves the model's view as a stub and later as a one-line receipt, and the original stays in the append-only session, readable by ID. Opt-in, off by default.
+
+```text
+/mykyagent on context_evict   # enable automatic eviction
+/evict                        # dry run: what would be paged out right now
+```
+
+Why this exists: in real sessions 55–91% of context bytes are tool results, and 65% of them sit in ~10% of the messages. Asking a model to summarize that mass does not work — measured on a real 9.5K segment, a model summary kept 48% of the distinctive paths/commands/errors and a free-form rewrite kept 33%, while one uncapped summary came out *longer* than the source. Anything the model drops, it drops facts with, and the facts it lost are what it later re-reads (the "unrolling" that erases the savings). Stubbing has none of those failure modes, because nothing is restated and nothing is decided.
+
+How a pass works, at a `turn_end` boundary:
+
+- **Trigger:** live usage above 40% of the context window. Under it, nothing happens at all.
+- **Candidates:** tool results only, oldest first, never the last 6 tool results (the working set), never user or assistant messages, never a range already summarized by `context_compact`.
+- **Tier 1 stub:** two leading lines, every error/warning line, the last three lines, and `[bash result stubbed · 1,240 lines · 84.3KB · full output: read id=<entry>]`.
+- **Tier 2 receipt:** an already-stubbed block that is still needed for budget collapses to one line, `[bash result paged out · 1,240 lines · 84.3KB · read id=<entry>]`. Nothing is ever rewritten twice.
+- **Order:** fresh stubs before aging receipts (~2KB freed versus ~250B), one batch per pass, hard cap 60 blocks so a single turn cannot rewrite a whole session.
+- **Retrieval:** `context_compact({ action: "read", id })` returns the original message (offset/limit for large ones). Eviction therefore needs `context_compact` enabled to be fully reversible — the stub carries the ID, not a promise.
+
+Measured on real sessions on this machine: a 679K-character session dropped to 495K after four passes (all 133 tool results still intact in the file), 678K → 562K in a single pass with 60 stubs, and 30–66% of session bytes reclaimed depending on how tool-heavy it was. Zero provider calls for any of it.
+
+- Only tool results are touched. Assistant prose, user messages and the current tool turn are never edited, so nothing you still need can be evicted.
+- The session file is append-only and untouched: eviction writes `context_edit` entries plus one `custom` record of `{id, tier}` so a reload resumes with the same tiers instead of rewriting. Branch navigation shows the original history.
+- Edits land in one batch, because rewriting a prefix invalidates prompt-cache reuse from that point. One batch per budget crossing, not one edit per turn.
+- Keeps Pi's own auto-compaction from firing on small windows: with a 40% target the projection stays below the default trigger on a 32K model. If you *do* want that fallback, give it sane numbers per model in `~/.pi/agent/settings.json` — `keepRecentTokens` defaults to 20000, which on a 32K window is larger than the trigger point (16384 reserve), so the compactor would summarize nothing and re-fire every turn.
+- When nothing evictable is left and usage is still over budget, you get one hint to try `/compact-context` (throttled to once per five turns, not every turn).
+- Requires `ctx.getContextUsage()` and Pi's projection/`turn_end` context-edit APIs. Off by default: `/mykyagent on context_evict`.
+
 ## In-Chat Web Model
 Route only the `web_search` / `web_fetch` distillation sub-calls to a dedicated
 model; the main conversation model (pi's `/model`) is untouched:

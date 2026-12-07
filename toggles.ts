@@ -68,6 +68,7 @@ export const FEATURE_DEFS: Record<string, string> = {
   memory: "Persistent topic memory index & prompt injection",
   persona: "Persona speaking style in system prompt",
   tool_recovery: "Auto-recovery for leaked tool calls (OPT-IN, off by default)",
+  context_evict: "Page old tool output out of context automatically (OPT-IN, off by default; read originals with context_compact)",
   output_sanitizer: "Strip terminal progress tickers/ANSI escapes from output",
   web: "Master switch for web research & fetch tools",
   mcp: "Master switch for MCP adapter and all MCP tools",
@@ -122,7 +123,7 @@ export function isToolRunnableHere(name: string): boolean {
 }
 
 /** Features that default OFF (opt-in). Everything else defaults ON. */
-export const OPT_IN_FEATURES: Set<string> = new Set(["tool_recovery"]);
+export const OPT_IN_FEATURES: Set<string> = new Set(["tool_recovery", "context_evict"]);
 
 /**
  * Tools that default OFF (opt-in). Rewriting conversation history is a

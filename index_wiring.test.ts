@@ -91,6 +91,44 @@ t("merge leaves opt-in selective compaction OFF", !activeTools.includes("context
   t("selective compaction respects its tool toggle", !activeTools.includes("context_compact"));
 }
 
+// --- 2a. context eviction: /evict dry run, gating, no edits ------------------
+{
+  const toggles = await import("./toggles.ts");
+  t("/evict registered as a user command", !!commands["evict"]);
+  const bigLog = (i: number) =>
+    Array.from({ length: 60 }, (_, n) => `build${i} line ${n} keepalive detail`).join("\n") + `\nERROR build${i} quota exceeded`;
+  const entries = Array.from({ length: 8 }, (_, i) => ({
+    id: `ev${i}`,
+    type: "message",
+    message: { role: "toolResult", toolName: "bash", content: [{ type: "text", text: bigLog(i) }] },
+  }));
+  const manager: any = {
+    getSessionId: () => "evict-session",
+    getBranch: () => entries,
+    buildSessionProjection: () => ({ entries: entries.map((e) => ({ sourceEntry: e, messages: [e.message] })), messages: [] }),
+  };
+  const notes: string[] = [];
+  const ctx: any = {
+    sessionManager: manager,
+    getContextUsage: () => ({ tokens: 15000, contextWindow: 32000, percent: 47 }),
+    ui: { notify: (m: string) => notes.push(m) },
+  };
+
+  toggles.setFeatureEnabled("context_evict", false);
+  await commands["evict"].handler("", ctx);
+  t("dry run refuses while context_evict is off", /context_evict/.test(notes.at(-1) || ""), notes.at(-1));
+
+  toggles.setFeatureEnabled("context_evict", true);
+  const snapshot = JSON.stringify(entries);
+  await commands["evict"].handler("", ctx);
+  const report = notes.at(-1) || "";
+  t("dry run reports stubs for old tool output", /stub/.test(report) && /tier 1/.test(report), report.split("\n")[0]);
+  t("dry run leaves history untouched", JSON.stringify(entries) === snapshot);
+  t("dry run never touches the working set", !/ev[67] tier/.test(report));
+
+  toggles.setFeatureEnabled("context_evict", false);
+}
+
 // --- 2b. skills master also drops the skill_read tool -----------------------
 {
   const { setSkillsMasterEnabled } = await import("./toggles.ts");

@@ -22,6 +22,8 @@ import { addTodo, clearTodos, describeTodos, doneTodo, loadTodos, openTodos, tod
 import { listCheckpoints, resolveToolPath, restoreCheckpoint, snapshotFile } from "./checkpoints.ts";
 import { buildResumeText, loadAutoState, saveAutoStub, saveSummary } from "./resume.ts";
 import { PROBE_TYPE, compactionReviewSession, registerSelectiveCompaction } from "./selective_compaction.ts";
+import { evictNow, registerEviction } from "./eviction.ts";
+import { registerContextBudget } from "./ctxbudget.ts";
 import { clearBrief, describeBrief, getBrief, renderBriefBlock, setBrief } from "./brief.ts";
 import { EFFORT_HELP, EFFORT_LEVELS, describeEffort, effortForTurn, getEffort, renderEffortBlock, setEffort } from "./effort.ts";
 import {
@@ -1924,9 +1926,18 @@ Continue from here. Do not reintroduce yourself, do not restate the scene, do no
     } catch {}
   });
 
+  // Self-calibrating budget: adoption of the server's real window happens in the
+  // session_start handler below; this registers the compaction cut override.
+  const contextBudget = registerContextBudget(pi);
+
   pi.on("session_start", async (event: any, ctx: any) => {
     noteCompletionRegistry(ctx);
     refreshStatus(ctx);
+    // Ask a local server for its real n_ctx before the first turn, so the
+    // eviction budget and the compaction cut use the truth, not models.json.
+    try {
+      await contextBudget.calibrate(ctx);
+    } catch {}
     const mode = getEffectiveMode();
     if (mode === "rp") {
       const cfg = loadModeConfig();
@@ -2391,6 +2402,9 @@ Continue from here. Do not reintroduce yourself, do not restate the scene, do no
 
   // 8c. Workflow tools: skills-lite, todos, session summary, selective compaction.
   const compactionController = registerSelectiveCompaction(pi);
+  // Deterministic eviction of old tool output (opt-in `context_evict`). Registered
+  // after the compaction controller so its turn_end sees compaction drafts first.
+  registerEviction(pi);
   // Human nudge, model decides: review the conversation for exhausted history
   // worth compacting. Never forces an edit — a clean "nothing qualifies" is a
   // valid answer.
@@ -2427,6 +2441,42 @@ Continue from here. Do not reintroduce yourself, do not restate the scene, do no
         `Asked the model to look for compaction candidates (not forced)${isToolEnabled("context_compact", getEffectiveMode()) ? "" : " - tool enabled for this review only"}.`,
         "info"
       );
+    },
+  });
+  // Deterministic eviction dry-run: shows what would be paged out at the next
+  // turn boundary. Nothing is edited here, and no model call is made.
+  pi.registerCommand("evict", {
+    description: "Show what old tool output would be paged out of context now (dry run; applies automatically at the next turn boundary)",
+    handler: async (_args: string, ctx: any) => {
+      const manager = ctx?.sessionManager;
+      if (typeof manager?.buildSessionProjection !== "function") {
+        ctx?.ui?.notify?.("This session does not expose a projection; eviction needs one.", "error");
+        return;
+      }
+      if (!isFeatureEnabled("context_evict")) {
+        ctx?.ui?.notify?.("Context eviction is off. Enable with /mykyagent on context_evict", "info");
+        return;
+      }
+      let usage: any;
+      try {
+        usage = ctx?.getContextUsage?.();
+      } catch {}
+      const outcome = evictNow(manager, usage);
+      const lines = [
+        `context eviction (dry run): ${outcome.tokensBefore ?? "?"} tok of ${outcome.contextWindow || "?"} · budget ${Math.round(outcome.budgetTokens)} tok`, 
+      ];
+      if (outcome.reason) lines.push(`no edit: ${outcome.reason}`);
+      if (outcome.edits.length) {
+        lines.push(
+          `${outcome.stubs} stub${outcome.stubs === 1 ? "" : "s"}, ${outcome.receipts} receipt${outcome.receipts === 1 ? "" : "s"} · ${outcome.savedChars} chars freed`
+        );
+        for (const edit of outcome.edits.slice(0, 8)) {
+          lines.push(`  ${edit.id} tier ${edit.tier}: ${edit.beforeChars} → ${edit.afterChars} chars`);
+        }
+        if (outcome.edits.length > 8) lines.push(`  … ${outcome.edits.length - 8} more`);
+      }
+      lines.push("Applied automatically at the next turn boundary; originals stay readable with context_compact read id=<entry>.");
+      ctx?.ui?.notify?.(lines.join("\n"), "info");
     },
   });
   pi.registerTool({
