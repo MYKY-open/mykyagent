@@ -4,7 +4,7 @@
  * mcpkill.json killswitch, and the /mcp-toggle command. The live-transport
  * coverage lives in mcp.test.ts + run_mcp_smoke.sh.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -22,6 +22,7 @@ process.env.MYKYAGENT_PROFILES_DIR = join(DIR, "profiles");
 process.env.MYKYAGENT_MEMORY_DIR = join(DIR, "memory");
 process.env.MYKYAGENT_TASKS_DIR = join(DIR, "tasks");
 process.env.MYKYAGENT_PROFILE_FILE = join(DIR, "profile.json");
+process.env.MYKYAGENT_PERSONAS_DIR = join(DIR, "personas");
 // Keep the startup auto-reconnect pointed at the empty temp config.
 
 const ext = (await import("./index.ts")).default;
@@ -429,7 +430,7 @@ t("reset restores tool", isToolEnabled("bash") === true);
     const personaFile = join(DIR, "persona.json");
     process.env.MYKYAGENT_PERSONA_FILE = personaFile;
     const notes: string[] = [];
-    const pctx = { cwd: DIR, ui: { notify: (m: string) => notes.push(m) } };
+    const pctx = { cwd: DIR, ui: { notify: (m: string) => notes.push(m), setStatus: () => {} } };
     await commands["persona"].handler("qa", pctx);
     t("/persona qa switches", readFileSync(personaFile, "utf-8").includes('"qa"'));
     const qaStart = await hooks["before_agent_start"]({}, { cwd: DIR });
@@ -447,6 +448,63 @@ t("reset restores tool", isToolEnabled("bash") === true);
     writeFileSync(join(DIR, "persona.json"), JSON.stringify({ current: "pirate" }), "utf-8");
     const retired = (await hooks["before_agent_start"]({}, { cwd: DIR }))?.systemPrompt || "";
     t("retired persona falls back to caveman", retired.includes("Caveman") && !retired.includes("Scurvy"));
+
+    // --- user-defined personas, no index.ts edit needed ---------------------
+    const personasDir = join(DIR, "personas");
+    mkdirSync(personasDir, { recursive: true });
+    writeFileSync(join(personasDir, "night-shift.json"), JSON.stringify({ label: "Night Shift", desc: "Quiet voice.", prompt: "You are NIGHT-SHIFT-VOICE." }), "utf-8");
+    writeFileSync(join(personasDir, "broken.json"), "{ nope", "utf-8");
+    await commands["persona"].handler("list", pctx);
+    t("/persona list shows a custom persona", notes.join(" ").includes("night-shift") && notes.join(" ").includes("Night Shift"));
+    t("/persona list marks it as the user's", notes.join(" ").includes("[yours]"));
+    t("/persona list reports the broken file instead of dying", /Skipped 1 persona file/.test(notes.join(" ")) && notes.join(" ").includes("broken.json"));
+    await commands["persona"].handler("night shift", pctx);
+    t("/persona accepts a loose name for a custom key", readFileSync(personaFile, "utf-8").includes('"night-shift"'));
+    const customPrompt = (await hooks["before_agent_start"]({}, { cwd: DIR }))?.systemPrompt || "";
+    t("custom persona voice in prompt", customPrompt.includes("NIGHT-SHIFT-VOICE"));
+    t("custom persona label is what the prompt names", customPrompt.includes("Active Persona: Night Shift"));
+    // a bad inline prompt still works and is labelled honestly
+    await commands["persona"].handler("set You are INLINE-VOICE.", pctx);
+    const inlinePrompt = (await hooks["before_agent_start"]({}, { cwd: DIR }))?.systemPrompt || "";
+    t("/persona set prompt reaches the system prompt", inlinePrompt.includes("INLINE-VOICE"), inlinePrompt.slice(0, 120));
+    t("/persona set is labelled as an inline persona", inlinePrompt.includes("Active Persona: Custom (inline prompt)"));
+    notes.length = 0;
+    await commands["persona"].handler("set " + "x".repeat(8001), pctx);
+    t("/persona set refuses an oversized inline prompt", notes.join(" ").includes("max 8000"), notes.join(" ").slice(0, 100));
+    // create + delete from the command line
+    notes.length = 0;
+    await commands["persona"].handler('new "Salty Keeper" You are SALTY-VOICE.', pctx);
+    t("/persona new writes a persona file", existsSync(join(personasDir, "salty-keeper.json")));
+    t("/persona new activates it", readFileSync(personaFile, "utf-8").includes('"salty-keeper"'));
+    const saltyPrompt = (await hooks["before_agent_start"]({}, { cwd: DIR }))?.systemPrompt || "";
+    t("/persona new reaches the prompt", saltyPrompt.includes("SALTY-VOICE"));
+    t("/persona new keeps the quoted name as the label", saltyPrompt.includes("Active Persona: Salty Keeper"));
+    notes.length = 0;
+    await commands["persona"].handler("rm salty-keeper", pctx);
+    t("/persona rm deletes the file", !existsSync(join(personasDir, "salty-keeper.json")));
+    t("/persona rm falls back to a live voice", ((await hooks["before_agent_start"]({}, { cwd: DIR }))?.systemPrompt || "").includes("Caveman"));
+    notes.length = 0;
+    await commands["persona"].handler("rm qa", pctx);
+    t("/persona rm refuses a built-in", notes.join(" ").includes("built in"));
+    notes.length = 0;
+    await commands["persona"].handler("dir", pctx);
+    t("/persona dir names the personas directory", notes.join(" ").includes(personasDir));
+
+    // A key that collides with a command verb stays reachable.
+    writeFileSync(join(personasDir, "list.json"), JSON.stringify({ prompt: "You are LIST-VOICE." }), "utf-8");
+    await commands["persona"].handler("use list", pctx);
+    t("/persona use escapes a verb-named key", ((await hooks["before_agent_start"]({}, { cwd: DIR }))?.systemPrompt || "").includes("LIST-VOICE"));
+    await commands["persona"].handler("rm list", pctx);
+
+    // A user persona has to survive a profile round-trip: profiles snapshot
+    // persona.json raw, and the key only means something while its file exists.
+    await commands["persona"].handler("night-shift", pctx);
+    await commands["profile"].handler("new ZZ Custom Voice", pctx);
+    await commands["persona"].handler("caveman", pctx);
+    await commands["profile"].handler("use ZZ Custom Voice", pctx);
+    t("profile switch restores a user persona", readFileSync(personaFile, "utf-8").includes('"night-shift"'));
+    t("restored user persona reaches the prompt", ((await hooks["before_agent_start"]({}, { cwd: DIR }))?.systemPrompt || "").includes("NIGHT-SHIFT-VOICE"));
+
     await commands["persona"].handler("caveman", pctx);
   }
 

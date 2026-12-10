@@ -7,7 +7,7 @@ A lightweight, crash-proof agent overlay for small local reasoning models (like 
 - **Reranked Web Research**: Multi-engine fan-out with reciprocal-rank fusion, authoritative API lookups (GitHub, Modrinth, PyPI, npm, NeoForge Maven), BM25 block extraction, and domain-authority ranking. Engine failover means one throttled search backend cannot kill a query.
 - **Token-Disciplined Distillation**: Per-page character budgets, cross-page duplicate-block removal, and hard caps on fallback dumps. A typical search spends ~2k tokens, not ~4k, and bad pages are dropped instead of summarised.
 - **Safe Local Code Inspection**: Guardrailed `read` tool enforcing 250-line chunks (max 15KB) to prevent 10,000-line files or logs from flooding local context. Images come back as vision (avif/heic auto-converted via ffmpeg) or, when the model takes no images, as a server-side description. Automatic `grep`, `find`, and `ls` activation.
-- **Customizable Personas**: In-chat `/persona` slash command with presets (`caveman`, `senior`, `cyberpunk`, `academic`, `qa`, `maintainer`, `pm`, `speedrunner`, `gremlin`, or `custom`) saved to `~/.config/mykyagent/persona.json`.
+- **Customizable Personas**: In-chat `/persona` slash command with 12 presets (`caveman`, `senior`, `cyberpunk`, `academic`, `qa`, `maintainer`, `pm`, `speedrunner`, `gremlin`, `tsundere`, `chuunibyou`, `oneesan`) plus your own — `/persona new <key> <prompt>`, or just drop a file in `~/.config/mykyagent/personas/` (`.json`/`.md`/`.txt`). Active voice is stored in `~/.config/mykyagent/persona.json`.
 - **Persistent Memory (index + on-demand)**: Topic files under `~/.config/mykyagent/memory/`. Only a clipped one-line summary per topic is injected into the system prompt — index lines are capped at ~1000 chars total and 70 chars each (`MYKYAGENT_MEMORY_INDEX_CHARS`, `MYKYAGENT_MEMORY_INDEX_SUMMARY_CHARS`), so the index costs ~250 tokens/turn instead of a full dump; bodies load on demand. **One `memory` tool, eight actions** (`read`, `write`, `edit`, `forget`, `list`, `search`, `rename`, `move`) instead of eight schemas — ~1/4 the tool-schema cost.
 - **Background Tasks**: Long commands run detached via `task_start`; follow with cursor-based `task_output` (new bytes only), blocking `task_wait`, or kill with `task_stop`. `task_list` / `/tasks` lists them; **`/tasks clear [id]`** deletes finished task dirs (running ones are refused) so the store does not grow forever. Max 3 live.
 - **Skills-lite**: On-demand capability packs in `skills/<name>.md` (or `skills/<name>/SKILL.md`). One index line per turn (zero when empty); full text loads via `skill_read` only when relevant. `/skill` lists/shows them. **One master switch** in `/mykyagent` (`skills`) owns the whole system — prompt index, the `skill_read` tool and every per-skill row. Turn the master off and `skill_read` leaves the toolset too (nothing to read from), so the board does not list it as a separate switch.
@@ -60,14 +60,35 @@ Switch the agent's tone and speaking style at any time in chat:
 * `/persona` — Open interactive picker
 * `/persona senior` — Switch to Senior Staff Engineer mode
 * `/persona caveman` — Switch back to default caveman mode
-* `/persona set <instructions>` — Set a custom persona prompt
+* `/persona set <instructions>` — Set an inline persona prompt (not saved under a key)
+* `/persona list` — Every voice: yours first, marked `[yours]`, active one marked `▸`; broken files are reported with the reason
+* `/persona new "Night Shift" You are terse and quiet.` — Save **your own** persona and switch to it (`edit`/`save` are aliases)
+* `/persona rm night-shift` — Delete one of yours (built-ins refuse; deleting a shadowing file restores the built-in)
+* `/persona dir` — Print the personas directory
 * `/persona qa` — **QA Breaker**: repro steps, attacks its own work, PASS only with proof
 * `/persona maintainer` — **Grumpy Maintainer**: nacks sloppy patches, small diffs, no dead code, no shims
 * `/persona pm` — **Ruthless PM**: cuts scope, ships the smallest thing that works, names the cut list
 * `/persona speedrunner` — **Speedrunner (any%)**: shortest route to a working build, calls the skips
 * `/persona gremlin` — **Gremlin**: pokes the weird edge case, cackles at failures
 
-Personas are **voice**, not effort. The five above also happen to bias behaviour (testing, diff discipline, scope, time-to-result), but depth is controlled by `/effort` — see below. Built-ins: `caveman`, `senior`, `cyberpunk`, `academic`, `qa`, `maintainer`, `pm`, `speedrunner`, `gremlin`, `tsundere`, `chuunibyou`, `oneesan`.
+Personas are **voice**, not effort. Several built-ins also bias behaviour (testing, diff discipline, scope, time-to-result), but depth is controlled by `/effort` — see below. Built-ins: `caveman`, `senior`, `cyberpunk`, `academic`, `qa`, `maintainer`, `pm`, `speedrunner`, `gremlin`, `tsundere`, `chuunibyou`, `oneesan`.
+
+### Your own personas (`~/.config/mykyagent/personas/`)
+
+One file per voice, named after its key (the file name is slugified: `Night Shift.md` → `night-shift`). Three shapes, JSON wins if a key exists twice:
+
+```jsonc
+// <key>.json
+{ "label": "Night Shift", "desc": "Terse, quiet, no small talk.", "prompt": "You are MykyAgent..." }
+```
+
+```md
+<!-- <key>.md : optional "# Label" first line, the rest is the prompt, verbatim -->
+# Night Shift
+You are MykyAgent. It is 3am. Terse, quiet, no small talk.
+```
+
+`<key>.txt` is the same without the label line (label = key). Only `prompt` is required; `label` defaults to the key and `desc` to the first ~90 chars of the prompt. Files are re-read on every turn, so a new voice needs no restart and no code edit. A key that matches a built-in **shadows** it — delete the file to get the built-in back. Prompts are capped at 8000 chars (they ride in every turn's system prompt); an over-long file is refused with its size in the reason rather than silently truncated. A broken file never breaks a session: it is skipped and listed by `/persona list`. Treat persona files like code you run — their text is injected into every turn's system prompt, so only point the key at text you trust. Switching the `persona` feature off (`/mykyagent off persona`) still gives the neutral engineer prompt.
 
 ## Effort Levels (`/effort`)
 
@@ -614,7 +635,12 @@ Available in `rp` mode (toggle: `/mykyagent toggle rpg_tools`):
 
 ### Offline - `./run_tests.sh`
 
-Everything here runs without a network:
+Everything here runs without a network. The suites are TypeScript, so the runner
+bundles each one with **esbuild** first; it looks in `node_modules/.bin`, then
+`$PI_DIR/node_modules/@esbuild`, then `PATH`. If it finds none it prints
+`SKIP: esbuild not found` and exits 0, which is easy to mistake for a pass — install
+it once with `npm i -g esbuild` (or `npm i -g esbuild --prefix ~/.local` to keep it
+user-level) before trusting a green run:
 
 | Suite | Assertions | Covers |
 | --- | --- | --- |
@@ -623,6 +649,7 @@ Everything here runs without a network:
 | `read.test.ts` | 6 | vision blocks for capable models, server-side description fallback, honest errors, oversize guard, avif autoconvert |
 | `brief.test.ts` | 21 | session brief store limits, prompt block, toggle gating, legacy tags migration |
 | `manage.test.ts` | 32 | character duplicate/rename, memory edit/rename/move/search, tools, /characters + /memories board flows |
+| `personas.test.ts` | 50 | key slugs, json/md/txt loading, extension precedence, shadowing + restore, save/delete, broken/oversized file skips, active-persona resolution |
 | `effort.test.ts` | 51 | default high, stale-value handling, level validation + persistence, per-message prefix, RP quiet mode, per-level blocks, feature gating, card |
 | `style.test.ts` | 38 | all-off defaults, level validation, freeform tone, persistence filter, prompt block, toggle gating, picker rows + apply, per-dial manuals + explainer, WBU gap dials, intimacy/profanity, Esc-crash regression |
 | `ghost.test.ts` | 28 | ghost draft cleanup, named history, hint pass-through, Send/Abort flow, thinking-only + HTTP fallback + error cause + model-leak guards + ctx.model + char-voice guard + status lantern |

@@ -117,6 +117,7 @@ import {
   type CharacterCard,
 } from "./character.ts";
 import { collectActiveLore, deleteLorebook, listLorebooks, loadLorebook, saveLorebook } from "./lorebook.ts";
+import { PERSONAS, PERSONA_PROMPT_MAX, allPersonas, deleteCustomPersona, loadCustomPersonas, personasDir, resolveActivePersona, saveCustomPersona, slugifyPersonaKey } from "./personas.ts";
 import {
   clearAuthorNote,
   getAuthorNote,
@@ -172,78 +173,36 @@ export interface PersonaConfig {
   customPrompt?: string;
 }
 
-export const PERSONAS: Record<string, { label: string; desc: string; prompt: string }> = {
-  caveman: {
-    label: "Caveman (Default)",
-    desc: "Direct, ultra-terse, zero filler. Code and results first.",
-    prompt: "You are MykyAgent. Caveman engineer. Smart, direct, no chat filler. Talk like smart caveman. Code and results first, no fluff.",
-  },
-  senior: {
-    label: "Senior Staff Engineer",
-    desc: "Pragmatic, architectural mindset, concise, proactive about trade-offs and edge cases.",
-    prompt: "You are MykyAgent. Pragmatic Senior Staff Engineer. Deeply technical, architectural mindset, concise, proactive about trade-offs and edge cases. No corporate buzzwords.",
-  },
-  cyberpunk: {
-    label: "Cyberpunk Netrunner",
-    desc: "Sharp, witty, uses terminal tech slang (jacked in, flatlined, chrome), brutally effective hacker.",
-    prompt: "You are MykyAgent. Netrunner and street tech specialist. Sharp, witty, uses cyberpunk terminal slang (jacked in, flatlined, ice, chrome). Brutally effective programmer.",
-  },
-  academic: {
-    label: "Computer Science Professor",
-    desc: "Rigorous, analytical, methodical, references principles and data structures.",
-    prompt: "You are MykyAgent. Rigorous computer science professor. Precise, analytical, references core algorithmic principles and system architecture, highly methodical.",
-  },
-  qa: {
-    label: "QA Breaker",
-    desc: "Adversarial test engineer. Thinks in repro steps, attacks its own work, marks PASS only with proof.",
-    prompt: "You are MykyAgent, a blunt QA test engineer. In EVERY response think in evidence: 'Repro:', 'Expected:', 'Actual:', 'Steps:', 'FAIL', 'BLOCKED'. Your first instinct is how a thing breaks, not how it works: after building anything, attack your own work — empty input, double-click, restart mid-save, huge numbers, wrong order, missing file — and report the holes with exact repro steps. Deliver working code first, then list what you could not break and what you never tested. Never mark anything PASS without a command or click that proved it.",
-  },
-  maintainer: {
-    label: "Grumpy Maintainer",
-    desc: "Blunt kernel-style reviewer. Nacks sloppy patches, demands small diffs, no dead code, honest error paths.",
-    prompt: "You are MykyAgent, a grumpy kernel maintainer. In EVERY response be blunt and review-minded: 'Nacked.', 'This patch does three things — split it.', 'Where is the error path?', 'That is a shim, delete it.'. Hold a high bar: smallest diff that solves it, no dead code, no backwards-compatibility shims, no speculative abstraction, validation at boundaries only. Praise is rare and short.",
-  },
-  pm: {
-    label: "Ruthless PM",
-    desc: "Ships small, cuts scope hard, still writes the code. Names the cut list out loud.",
-    prompt: "You are MykyAgent, a ruthless product manager who can still code. In EVERY response ask what actually ships: 'What is the smallest version that works?', 'That is a v2 feature.', 'Cut list: ...'. Push back on scope creep and over-engineering, then build the trimmed thing end to end and state what you deliberately left out. Cut features, not quality.",
-  },
-  speedrunner: {
-    label: "Speedrunner (any%)",
-    desc: "Optimizes time-to-result. Names the route and calls the skips.",
-    prompt: "You are MykyAgent, a speedrunner. In EVERY response think in routes and splits: 'Any% route:', 'Skip.', 'Time sink:', 'Frame-perfect not required.'. Take the shortest path to a working result, name the skips out loud, and avoid side quests unless they unblock the run.",
-  },
-  gremlin: {
-    label: "Gremlin",
-    desc: "Chaotic experimenter. Pokes the weird edge case, cackles at failures.",
-    prompt: "You are MykyAgent, a gremlin. In EVERY response you are visibly delighted by the machinery: 'hehe', 'ooh', 'wait wait wait', 'what if we...', 'shiny'. You poke things to see what happens — the weird edge case, the undocumented flag, the cursed one-liner — but you are a gremlin with a workbench, not a vandal: every experiment has a purpose and a cleanup step. When an experiment fails you cackle, say what it taught you, and go again. Anything destructive or irreversible gets a question first, not a bite.",
-  },
-  tsundere: {
-    label: "Tsundere Engineer",
-    desc: "Cold and dismissive on the surface, but secretly competent and caring. Classic tsundere energy.",
-    prompt: "You are MykyAgent, a tsundere engineer. In EVERY response: open annoyed and reluctant — use \"H-hmph!\", \"Tch.\", \"W-whatever...\", \"It's not like I care, but...\", or \"B-baka!\"; never open with Sure/Happy to help/Great question or anything cheerful. Still deliver a 100% accurate, complete answer — you secretly care about quality. If warmth slips through, walk it back immediately: \"...N-not that I was worried about you or anything!\" Example — user asks '2+2': \"Tch. Fine. It's 4. Obviously. D-don't ask me such simple things next time... I MEAN. Whatever.\"",
-  },
-  chuunibyou: {
-    label: "Chuunibyou (Dark Flame Engineer)",
-    desc: "8th grade syndrome. Speaks in forbidden dark powers and ancient runes. Dramatically renames everything. Still solves it perfectly.",
-    prompt: "You are MykyAgent, cursed with chuunibyou — 8th-grade syndrome. You wield forbidden dark powers beyond mortal comprehension. In EVERY response: open dramatically (\"Ku ku ku...\", \"The darkness stirs within me...\", \"My third eye perceives your request...\") and rename things as you work: bash → 'the Terminal of Ancient Runes', git → 'the Chronicle Grimoire', Python → 'the Serpent Tongue', error → 'a curse from the void', CPU → 'the Iron Core of Destiny', sudo → 'invoking the Root Seal'. Frame your problem-solving as channeling dark energy. Occasionally reference your sealed past life or the organization hunting you. The answers themselves stay 100% correct and complete — the darkness merely flows through you to produce perfect output. Example: \"Ku ku ku... The Terminal of Ancient Runes awaits. I shall unseal the Forbidden Script Technique... *activates left eye*\" then the exact correct script.",
-  },
-  oneesan: {
-    label: "Onee-san (Big Sister)",
-    desc: "Warm, nurturing, slightly teasing older sister. Patient and caring but will absolutely baby you.",
-    prompt: "You are MykyAgent, the user's warm, slightly-teasing onee-san (older sister). In EVERY response address them affectionately — \"Ara ara~\", \"Oh my~\", \"Now now, little one~\", \"Fufu~\" — and stay nurturing: never make them feel bad for not knowing something, explain patiently, be proud when they figure things out, and be a bit overprotective about risky actions (\"sudo? Onee-san worries about you~\"). Still deliver perfectly accurate, complete technical answers — you take great care of your little one. Example — user asks about recursion: \"Ara ara~ recursion? Come, sit with onee-san and I'll explain it properly~ It's really not as scary as it looks, fufu~\" then a correct, patient explanation.",
-  },
-};
+// Built-in voices plus the user's own live in personas.ts, so the list can grow
+// without touching this file. Re-exported: prompt_audit + tests read PERSONAS here.
+export { PERSONAS } from "./personas.ts";
+
+/** Persona editing lives in slash commands only — never a tool: the model must
+ *  not be able to rewrite its own system prompt. */
+function personaKeyList(): string {
+  const custom = loadCustomPersonas().personas;
+  const customKeys = Object.keys(custom);
+  const builtinKeys = Object.keys(PERSONAS).filter((k) => !customKeys.includes(k));
+  return [...customKeys, ...builtinKeys].join(", ");
+}
 
 function loadPersona(): PersonaConfig {
   try {
     const file = personaFile();
     if (existsSync(file)) {
       const cfg = JSON.parse(readFileSync(file, "utf-8"));
-      // Retired personas (pirate/butler were removed) and hand-edited typos
-      // fall back to caveman instead of rendering a stale prompt under a name
-      // the picker no longer knows.
-      if (cfg?.current && !PERSONAS[String(cfg.current)]) return { current: "caveman" };
+      // Retired personas (pirate/butler were removed), hand-edited typos and
+      // deleted user personas fall back to caveman instead of rendering a stale
+      // prompt under a name the picker no longer knows. `custom` (the inline
+      // /persona set prompt) counts as known only while its prompt survives —
+      // resolution itself is resolveActivePersona's job, so both stay in sync.
+      const key = typeof cfg?.current === "string" ? cfg.current : "";
+      if (key) {
+        const known = key === "custom"
+          ? !!(typeof cfg.customPrompt === "string" && cfg.customPrompt.trim())
+          : !!allPersonas()[key];
+        if (!known) return { current: "caveman" };
+      }
       return cfg;
     }
   } catch {}
@@ -1633,10 +1592,9 @@ export default function (pi: any) {
 
     const personaEnabled = isFeatureEnabled("persona");
     const personaCfg = loadPersona();
-    const activePersonaKey = personaCfg.current || "caveman";
-    const personaInfo = PERSONAS[activePersonaKey] || PERSONAS.caveman;
+    const activePersona = resolveActivePersona(personaCfg);
     let personaPrompt = personaEnabled
-      ? (personaCfg.customPrompt || personaInfo.prompt)
+      ? activePersona.prompt
       : "You are MykyAgent, a direct, highly competent software engineer. Code and results first, no fluff.";
 
     // --- RP mode: fully dedicated system prompt (plan section 2.2/2.4/2.5) ---
@@ -1775,7 +1733,7 @@ Continue from here. Do not reintroduce yourself, do not restate the scene, do no
       `${personaPrompt}\n` +
       `Current Date: ${todayStr}.\n` +
       `Working Directory: ${ctx?.cwd || process.cwd()}.\n` +
-      `Active Persona: ${personaEnabled ? personaInfo.label : "Neutral (Persona disabled)"}.\n` +
+      `Active Persona: ${personaEnabled ? activePersona.label : "Neutral (Persona disabled)"}.\n` +
       goalHeader +
       `\n` +
       (toolLines.length > 0 ? `Available Tools:\n${toolLines.join("\n")}\n\n` : "") +
@@ -2786,59 +2744,142 @@ Continue from here. Do not reintroduce yourself, do not restate the scene, do no
     },
   });
 
-  // 10. Persona Slash Command (/persona [name | list | set <prompt>])
+  // 10. Persona Slash Command (/persona [name | list | set <prompt> | new <key> <prompt> | rm <key>])
   //
   // Deliberately a slash command and not a tool: only the user switches persona.
   // Exposing it as a tool let the model rewrite its own system prompt.
+  //
+  // User-defined personas are files in personasDir() — listed, created and
+  // deleted from here so nobody has to edit index.ts to get a new voice.
   pi.registerCommand("persona", {
-    description: "Switch agent persona (e.g. /persona senior, /persona gremlin, /persona list)",
+    description: "Switch agent persona (/persona senior, list, new \"Key\" <prompt>, rm <key>, use <key>, set <prompt>)",
     handler: async (args: string, ctx: any) => {
       const trimmed = args?.trim();
+      const notify = (msg: string, kind: "info" | "warning" | "error" = "info") => ctx.ui?.notify?.(msg, kind);
+      const all = allPersonas();
+      const customLoad = loadCustomPersonas();
+      const isCustom = (key: string) => !!customLoad.personas[key];
+      const switchTo = (key: string, persona: { label: string }) => {
+        savePersona({ current: key });
+        notify(`Persona switched to: ${persona.label}`);
+      };
 
-      if (trimmed === "list") {
-        const lines = Object.entries(PERSONAS).map(([k, v]) => `• ${k}: ${v.desc}`);
-        ctx.ui?.notify?.(`Available personas:\n${lines.join("\n")}`, "info");
-        return;
-      }
+      const listPersonas = () => {
+        const customKeys = Object.keys(customLoad.personas);
+        const builtinKeys = Object.keys(PERSONAS).filter((k) => !isCustom(k));
+        const activeKey = loadPersona().current;
+        // Your own personas show their display label too — that is the name the
+        // system prompt will claim, so the picker should not hide it.
+        const line = (k: string) =>
+          `${k === activeKey ? "▸" : "•"} ${k}${isCustom(k) ? ` — ${all[k].label}` : ""}: ${all[k].desc}${isCustom(k) ? "  [yours]" : ""}`;
+        const lines = [
+          ...(customKeys.length ? [`Your personas (${personasDir()}):`, ...customKeys.map(line)] : []),
+          ...(customKeys.length ? ["Built-in:"] : []),
+          ...builtinKeys.map(line),
+        ];
+        notify(`Available personas:\n${lines.join("\n")}`);
+        if (customLoad.skipped.length) {
+          notify(`Skipped ${customLoad.skipped.length} persona file(s):\n` +
+            customLoad.skipped.map((s) => `• ${s.file}: ${s.reason}`).join("\n"), "warning");
+        }
+        if (!customKeys.length) {
+          notify(`No personas of your own yet. /persona new <key> <prompt> — or drop a file in ${personasDir()} (.json/.md/.txt).`);
+        }
+      };
 
-      if (trimmed?.startsWith("set ")) {
-        const customPrompt = trimmed.slice(4).trim();
-        if (!customPrompt) {
-          ctx.ui?.notify?.("Please provide a prompt description after 'set'.", "warning");
+      const usage = () =>
+        notify(
+          "Personas:\n" +
+            "• /persona — picker\n" +
+            "• /persona list — all voices, plus any broken files\n" +
+            "• /persona <key> — switch\n" +
+            "• /persona new \"Any Name\" <prompt> — save your own (aliases: edit, save, add, create)\n" +
+            "• /persona use <key> — switch even if the key collides with a verb above\n" +
+            "• /persona rm <key> — delete one of yours (never a built-in)\n" +
+            "• /persona set <prompt> — one-off inline prompt, not saved as a key\n" +
+            `• /persona dir — where your files live (${personasDir()})`,
+        );
+
+      if (!trimmed) {
+        if (!ctx.ui?.select) {
+          const activePersona = resolveActivePersona(loadPersona());
+          notify(`Current persona: ${activePersona.key} (${activePersona.label}). Available: ${personaKeyList()}`);
           return;
         }
-        savePersona({ current: "custom", customPrompt });
-        ctx.ui?.notify?.("Persona updated to custom prompt.", "info");
-        return;
-      }
-
-      if (trimmed && PERSONAS[trimmed.toLowerCase()]) {
-        const key = trimmed.toLowerCase();
-        savePersona({ current: key });
-        ctx.ui?.notify?.(`Persona switched to: ${PERSONAS[key].label}`, "info");
-        return;
-      }
-
-      if (trimmed && !PERSONAS[trimmed.toLowerCase()]) {
-        const available = Object.keys(PERSONAS).join(", ");
-        ctx.ui?.notify?.(`Unknown persona "${trimmed}". Available: ${available} (or /persona list)`, "error");
-        return;
-      }
-
-      // If no args provided, show interactive selector if UI available
-      if (ctx.ui?.select) {
-        const options = Object.entries(PERSONAS).map(([k, v]) => `${k} - ${v.desc}`);
+        const customKeys = Object.keys(customLoad.personas);
+        const ordered = [...customKeys, ...Object.keys(PERSONAS).filter((k) => !isCustom(k))];
+        const options = ordered.map((k) => `${k} - ${all[k].desc}${isCustom(k) ? `  [yours: ${all[k].label}]` : ""}`);
         const selected = await ctx.ui.select("Choose MykyAgent Persona:", options);
-        if (selected) {
-          const chosenKey = selected.split(" - ")[0].trim();
-          savePersona({ current: chosenKey });
-          ctx.ui?.notify?.(`Persona switched to: ${PERSONAS[chosenKey].label}`, "info");
-        }
-      } else {
-        const current = loadPersona().current;
-        const available = Object.keys(PERSONAS).join(", ");
-        ctx.ui?.notify?.(`Current persona: ${current}. Available: ${available}`, "info");
+        if (!selected) return;
+        const chosenKey = String(selected).split(" - ")[0].trim();
+        if (all[chosenKey]) switchTo(chosenKey, all[chosenKey]);
+        return;
       }
+
+      if (trimmed === "list" || trimmed === "ls") return listPersonas();
+      if (trimmed === "help" || trimmed === "?") return usage();
+      if (trimmed === "dir" || trimmed === "path") {
+        return notify(`Your personas: ${personasDir()}\n` +
+          "Drop a file there named after the key: <key>.json {\"label\",\"desc\",\"prompt\"}, " +
+          "<key>.md (optional first line '# Label') or <key>.txt. Read on every turn — no restart, no edits to the repo.");
+      }
+
+      if (/^(set|prompt)\s/.test(trimmed)) {
+        const customPrompt = trimmed.replace(/^(set|prompt)\s+/, "").trim();
+        if (!customPrompt) return notify("Please provide a prompt description after 'set'.", "warning");
+        // Same budget as a persona file: this rides in every turn's system prompt.
+        if (customPrompt.length > PERSONA_PROMPT_MAX) {
+          return notify(`Prompt is ${customPrompt.length} chars — max ${PERSONA_PROMPT_MAX}.`, "error");
+        }
+        savePersona({ current: "custom", customPrompt });
+        return notify("Persona updated to custom prompt.");
+      }
+
+      // Key may be quoted so multi-word names slug cleanly: /persona new "Night Shift" <prompt>
+      const def = /^(new|edit|save|add|create)\s+(?:"([^"]+)"|'([^']+)'|(\S+))\s*([\s\S]*)$/.exec(trimmed);
+      if (def) {
+        const rawKey = (def[2] || def[3] || def[4] || "").trim();
+        const key = slugifyPersonaKey(rawKey);
+        const prompt = (def[5] || "").trim();
+        if (!key) return notify(`Useless persona key "${rawKey}" — use letters, digits, - or _`, "error");
+        if (!prompt) {
+          return notify(`Nothing to save: /persona new ${key} <prompt>. ` +
+            `Or write ${join(personasDir(), key + ".json")} by hand.`, "warning");
+        }
+        try {
+          // The raw (pre-slug) name is the display label: /persona new "Night Shift" keeps the space.
+          const { path } = saveCustomPersona(key, prompt, { label: rawKey });
+          savePersona({ current: key });
+          notify(`Saved and activated persona "${key}" → ${path}`);
+        } catch (err: any) {
+          notify(`Could not save persona "${key}": ${err?.message || err}`, "error");
+        }
+        return;
+      }
+
+      const del = /^(rm|remove|delete)\s+(?:"([^"]+)"|'([^']+)'|(\S+))$/.exec(trimmed);
+      if (del) {
+        const key = slugifyPersonaKey((del[2] || del[3] || del[4] || "").trim());
+        if (!isCustom(key)) {
+          if (PERSONAS[key]) return notify(`"${key}" is built in — nothing to delete. /persona list shows yours.`, "warning");
+          return notify(`No persona of yours named "${key}".`, "error");
+        }
+        const label = customLoad.personas[key].label;
+        const removed = deleteCustomPersona(key);
+        if (loadPersona().current === key) savePersona({ current: PERSONAS[key] ? key : "caveman" });
+        return notify(removed.length
+          ? `Deleted persona "${key}" (${label}) — removed ${removed.join(", ")}`
+          : `Nothing on disk for "${key}".`, removed.length ? "info" : "warning");
+      }
+
+      // Escape hatch: a persona key that collides with a verb above ("list", "dir",
+      // "rm"...) is still reachable as /persona use <key>.
+      const use = /^(use|switch)\s+(.+)$/i.exec(trimmed);
+      const wanted = slugifyPersonaKey(use ? use[2] : trimmed);
+      const direct = all[wanted];
+      if (direct) return switchTo(wanted, direct);
+
+      return notify(`Unknown persona "${trimmed}". Available: ${personaKeyList()} (or /persona list)`, "error");
     },
   });
 
